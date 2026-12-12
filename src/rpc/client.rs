@@ -1,7 +1,7 @@
 //! aria2 JSON-RPC 客户端（CLI 子命令用）：基于 libcurl 的阻塞 POST，经 `spawn_blocking` 接入异步。
 
+use crate::download::curlffi::{self, EasyHandle, Slist};
 use anyhow::{anyhow, Context, Result};
-use curl::easy::{Easy, List};
 use serde_json::Value;
 
 /// 调用 daemon 的 `/jsonrpc`。`secret` 非空时自动注入 `token:` 参数。
@@ -27,32 +27,23 @@ pub async fn call(
     let body_str = body.to_string();
 
     let handle = tokio::task::spawn_blocking(move || {
-        curl::init();
-        let mut easy = Easy::new();
-        easy.url(&url)
+        curlffi::ensure_init().map_err(|e| anyhow!("libcurl 加载失败: {e}"))?;
+        let mut easy = EasyHandle::new().context("libcurl 句柄创建失败")?;
+        easy.set_str(curlffi::OPT_URL, &url)
             .map_err(|e| anyhow!("连接 daemon 失败: {e}"))?;
-        easy.post(true)?;
-        easy.post_fields_copy(body_str.as_bytes())?;
-        let mut list = List::new();
+        easy.set_long(curlffi::OPT_POST, 1)
+            .map_err(|e| anyhow!("连接 daemon 失败: {e}"))?;
+        // 请求体不拷贝：body_str 在 perform 结束前一直存活于本闭包
+        easy.set_post_fields(body_str.as_bytes())
+            .map_err(|e| anyhow!("连接 daemon 失败: {e}"))?;
+        let mut list = Slist::new();
         list.append("Content-Type: application/json-rpc")?;
-        easy.http_headers(list)?;
-        easy.connect_timeout(std::time::Duration::from_secs(10))?;
-        easy.timeout(std::time::Duration::from_secs(30))?;
+        easy.set_slist(curlffi::OPT_HTTPHEADER, list)?;
+        easy.set_long(curlffi::OPT_CONNECTTIMEOUT_MS, 10_000)?;
+        easy.set_long(curlffi::OPT_TIMEOUT_MS, 30_000)?;
 
-        let mut buf = Vec::new();
-        {
-            let mut transfer = easy.transfer();
-            transfer
-                .write_function(|data| {
-                    buf.extend_from_slice(data);
-                    Ok(data.len())
-                })
-                .context("设置响应回调失败")?;
-            transfer
-                .perform()
-                .map_err(|e| anyhow!("连接 daemon 失败: {e}"))?;
-        }
-        let status = easy.response_code().unwrap_or(0);
+        let (result, status, buf) = easy.perform_collect();
+        result.map_err(|e| anyhow!("连接 daemon 失败: {e}"))?;
         if !(200..300).contains(&status) {
             anyhow::bail!("连接 daemon 失败: HTTP {status}");
         }

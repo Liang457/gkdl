@@ -101,6 +101,8 @@ async fn spawn_and_wait(mut cmd: Command, timeout_sec: u64, hide_window: bool) -
         // 兜底：若本函数所在的 future 被取消（如 daemon 退出），杀掉子进程而非任其游离
         .kill_on_drop(true);
 
+    #[cfg(not(windows))]
+    let _ = hide_window; // 仅 Windows 用作 CREATE_NO_WINDOW，其余平台无窗口概念
     #[cfg(windows)]
     if hide_window {
         // CREATE_NO_WINDOW = 0x08000000：控制台类子进程（powershell/.bat 等）不弹出窗口

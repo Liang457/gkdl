@@ -2,6 +2,7 @@ use super::{GlobalOptions, GlobalOptionsRef, ShutdownHandle, ShutdownKind};
 use crate::app::config::ConfigStore;
 use crate::app::task_manager::{Task, TaskManager, TaskStatus};
 use crate::download::config::DownloadConfig;
+use crate::download::curlffi;
 use crate::download::segment::Segment;
 use anyhow::Result as AResult;
 use serde_json::{json, Value};
@@ -296,27 +297,24 @@ async fn list_tasks_status(tasks: impl Iterator<Item = Arc<Task>>) -> Value {
 /// 数组逐项渲染到「已启用功能」。
 pub const ENABLED_FEATURES: &[&str] = &["Threaded DNS", "Message Digest", "XML-RPC"];
 
-/// nghttp2 版本号编码为 `major<<16 | minor<<8 | patch`，拆成 `x.y.z` 可读形式。
-fn fmt_version_num(n: u32) -> String {
-    format!("{}.{}.{}", n >> 16, (n >> 8) & 0xff, n & 0xff)
-}
-
 /// 组装 getVersion 对外声明的特性列表：静态 [`ENABLED_FEATURES`] + 运行时库版本信息
 /// （`libcurl <版本>`、`TLS: <后端>`、`zlib <版本>`、`nghttp2 <版本>`）。
 /// TLS 后端与 nghttp2 版本取代静态 `HTTPS` / `HTTP/2`，列表无重叠。
+/// 版本条目从 curl_version() 字符串解析，加载失败时仅保留静态条目。
 fn enabled_features() -> Vec<String> {
-    curl::init();
     let mut v: Vec<String> = ENABLED_FEATURES.iter().map(|s| (*s).to_string()).collect();
-    let vinfo = curl::Version::get();
-    v.push(format!("libcurl {}", vinfo.version()));
-    if let Some(s) = vinfo.ssl_version() {
+    v.push(format!(
+        "libcurl {}",
+        curlffi::version_component("libcurl").unwrap_or_default()
+    ));
+    if let Some(s) = curlffi::tls_version() {
         v.push(format!("TLS: {s}"));
     }
-    if let Some(z) = vinfo.libz_version() {
+    if let Some(z) = curlffi::version_component("zlib") {
         v.push(format!("zlib {z}"));
     }
-    if let Some(n) = vinfo.nghttp2_version_num() {
-        v.push(format!("nghttp2 {}", fmt_version_num(n)));
+    if let Some(n) = curlffi::version_component("nghttp2") {
+        v.push(format!("nghttp2 {n}"));
     }
     v
 }
@@ -978,9 +976,11 @@ mod tests {
             .iter()
             .any(|s| matches!(s.as_str(), "BitTorrent" | "Metalink")));
         // 版本号只放纯数字，不带多余前缀
-        assert!(f
-            .iter()
-            .any(|s| s == &format!("libcurl {}", curl::Version::get().version())));
+        assert!(f.iter().any(|s| s
+            == &format!(
+                "libcurl {}",
+                curlffi::version_component("libcurl").unwrap_or_default()
+            )));
         // HTTPS / HTTP/2 由 TLS / nghttp2 版本条目取代，静态列表不声明
         assert!(!f.iter().any(|s| s == "HTTPS"));
         assert!(!f.iter().any(|s| s == "HTTP/2"));

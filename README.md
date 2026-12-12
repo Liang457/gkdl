@@ -129,6 +129,7 @@ gkdl/
 │   ├── main.rs              # CLI 入口（GUI 子系统，终端启动附着父控制台）
 │   ├── lib.rs
 │   ├── download/            # 下载引擎
+│   │   ├── curlffi.rs       # libcurl FFI 绑定（运行时动态加载）
 │   │   ├── curl.rs          # libcurl 传输 + IDN 转码
 │   │   ├── engine.rs        # 探测 / 内存 vs 磁盘 / 流式压缩模式
 │   │   ├── scheduler.rs     # 工作窃取调度（含流式单段）
@@ -163,10 +164,10 @@ gkdl/
 ## 运行环境
 
 - Windows（托盘依赖 winit/tray-icon）
-- libcurl 静态链接（内置 curl 8.22.0），TLS 走 Schannel 系统证书，无需 CA 配置
+- libcurl 运行时动态加载：Windows 发行 zip 附带官方 curl.se mingw 构建的 `libcurl-x64.dll`（与 gkdl.exe 同目录即可，LibreSSL TLS 走系统证书库，无需 CA 配置）；Linux 使用系统 `libcurl.so.4`
 - 中文域名（IDN）由 `idna` 转码
 - SQLite 状态库（rusqlite bundled）
-- 构建需要 PATH 上有 C 编译器，无需 cmake / OpenSSL
+- 构建不再编译 curl / nghttp2 的 C 源码；C 编译器仍为 rusqlite（bundled SQLite）与 xz2 所需，无需 cmake / OpenSSL
 
 ## 许可证
 

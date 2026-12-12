@@ -1,6 +1,7 @@
 use crate::app::db::{DownloadRecord, SegmentRecord, StateDb};
 use crate::download::config::DownloadConfig;
-use crate::download::curl::{HttpClient, ProbeInfo};
+use crate::download::curlffi::EasyHandle;
+use crate::download::http::{HttpClient, ProbeInfo};
 use crate::download::pwrite_writer::PwriteWriter;
 use crate::download::rate_limit::TokenBucket;
 use crate::download::scheduler::WorkStealingScheduler;
@@ -9,7 +10,6 @@ use crate::download::source::SourceManager;
 use crate::download::worker::DownloadWorker;
 use crate::download::writer::{DownloadWriter, MemoryWriter, StreamingWriter};
 use anyhow::{anyhow, bail, Context, Result};
-use curl::easy::Easy;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -190,7 +190,7 @@ pub async fn start_download(
     // 空闲连接交给 worker 0 复用，省去一次 DNS/TCP/TLS 握手。
     let mut probe_info: Option<ProbeInfo> = None;
     let mut failed_urls: Vec<String> = Vec::new();
-    let mut warm_conn: Option<(String, Easy)> = None;
+    let mut warm_conn: Option<(String, EasyHandle)> = None;
     for url in &urls {
         if cancel_token.is_cancelled() {
             bail!("下载已取消");

@@ -9,6 +9,8 @@ use gkdl::app::db::StateDb;
 use gkdl::app::hooks::HookConfig;
 use gkdl::app::task_manager::TaskManager;
 use gkdl::download::config::DownloadConfig;
+// 传输层已迁移到 gkdl 自带的 FFI 绑定（原依赖 curl crate 已移除），仅本文件两个 HTTP 助手按新 API 等价改写
+use gkdl::download::curlffi::{self, EasyHandle, Slist};
 use gkdl::rpc::server::{self, AppState};
 use gkdl::rpc::{GlobalOptions, ShutdownHandle, ShutdownKind};
 use std::path::PathBuf;
@@ -127,25 +129,15 @@ async fn call_raw(base: &str, body: &str) -> (u32, serde_json::Value) {
     let url = format!("{base}/jsonrpc");
     let body_str = body.to_string();
     let (status, text) = tokio::task::spawn_blocking(move || {
-        let mut easy = curl::easy::Easy::new();
-        easy.url(&url).unwrap();
-        easy.post(true).unwrap();
-        easy.post_fields_copy(body_str.as_bytes()).unwrap();
-        let mut list = curl::easy::List::new();
+        curlffi::ensure_init().unwrap();
+        let mut easy = EasyHandle::new().unwrap();
+        easy.set_str(curlffi::OPT_URL, &url).unwrap();
+        easy.set_long(curlffi::OPT_POST, 1).unwrap();
+        easy.set_post_fields(body_str.as_bytes()).unwrap();
+        let mut list = Slist::new();
         list.append("Content-Type: application/json").unwrap();
-        easy.http_headers(list).unwrap();
-        let mut buf = Vec::new();
-        {
-            let mut transfer = easy.transfer();
-            transfer
-                .write_function(|d| {
-                    buf.extend_from_slice(d);
-                    Ok(d.len())
-                })
-                .unwrap();
-            let _ = transfer.perform();
-        }
-        let status = easy.response_code().unwrap_or(0);
+        easy.set_slist(curlffi::OPT_HTTPHEADER, list).unwrap();
+        let (_, status, buf) = easy.perform_collect();
         let text = String::from_utf8_lossy(&buf).into_owned();
         (status, text)
     })
@@ -165,20 +157,10 @@ async fn call_get(base: &str, query: &[(&str, &str)]) -> (u32, serde_json::Value
         url.push_str(&urlencode(v));
     }
     let (status, text) = tokio::task::spawn_blocking(move || {
-        let mut easy = curl::easy::Easy::new();
-        easy.url(&url).unwrap();
-        let mut buf = Vec::new();
-        {
-            let mut transfer = easy.transfer();
-            transfer
-                .write_function(|d| {
-                    buf.extend_from_slice(d);
-                    Ok(d.len())
-                })
-                .unwrap();
-            let _ = transfer.perform();
-        }
-        let status = easy.response_code().unwrap_or(0);
+        curlffi::ensure_init().unwrap();
+        let mut easy = EasyHandle::new().unwrap();
+        easy.set_str(curlffi::OPT_URL, &url).unwrap();
+        let (_, status, buf) = easy.perform_collect();
         let text = String::from_utf8_lossy(&buf).into_owned();
         (status, text)
     })

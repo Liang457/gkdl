@@ -1,19 +1,19 @@
 use crate::download::config::DownloadConfig;
-use crate::download::curl::{curl_error_text, CurlMsg, HttpClient};
+use crate::download::curlffi::EasyHandle;
+use crate::download::http::{curl_error_text, CurlMsg, HttpClient};
 use crate::download::rate_limit::TokenBucket;
 use crate::download::scheduler::{FailureAction, WorkStealingScheduler};
 use crate::download::segment::Segment;
 use crate::download::source::{Source, SourceManager};
 use crate::download::writer::DownloadWriter;
 use anyhow::Result;
-use curl::easy::Easy;
 use std::sync::Arc;
 use std::time::Instant;
 
 /// 常驻连接：Easy 句柄跨段复用（句柄的连接缓存保留到目标主机的空闲连接）。
 /// 段流干净结束后停回槽位，下一段（含工作窃取分到的段）直接复用，
 /// 省一次 DNS/TCP/TLS 握手，也不向服务器暴露「高频新建连接」的爬虫特征。
-type PooledConn = (String, Easy);
+type PooledConn = (String, EasyHandle);
 
 enum SegOutcome {
     Complete,
@@ -215,7 +215,7 @@ impl DownloadWorker {
     /// 段流干净结束后把句柄停回常驻槽位：连接缓存可能仍保留空闲连接，
     /// 下一段（含窃取的段）直接复用。槽位已有句柄时以最新收到的为准
     /// （旧的可能是换源前的残留）。
-    fn park_conn(&self, url: &str, easy: Easy) {
+    fn park_conn(&self, url: &str, easy: EasyHandle) {
         let mut guard = self.pooled.lock().unwrap();
         *guard = Some((url.to_string(), easy));
     }
@@ -682,12 +682,12 @@ mod tests {
             false,
             tokio_util::sync::CancellationToken::new(),
         );
-        worker.park_conn("http://a", Easy::new());
+        worker.park_conn("http://a", EasyHandle::new().unwrap());
         assert_eq!(
             worker.pooled.lock().unwrap().as_ref().unwrap().0,
             "http://a"
         );
-        worker.park_conn("http://b", Easy::new());
+        worker.park_conn("http://b", EasyHandle::new().unwrap());
         assert_eq!(
             worker.pooled.lock().unwrap().as_ref().unwrap().0,
             "http://b",

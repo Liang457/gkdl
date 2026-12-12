@@ -1,20 +1,20 @@
-//! libcurl HTTP 传输层：基于 curl crate 的 Easy 句柄实现探测与分段下载。
+//! libcurl HTTP 传输层：基于自写 FFI 绑定（crate::download::curlffi）实现探测与分段下载。
 //!
 //! 分段/探测强制 `Accept-Encoding: identity`（必须拿原始字节，不做解压），
 //! 整文件流式可用 gzip/deflate（libcurl 自动解压）；请求走 `spawn_blocking`，
 //! 回调经 tokio 通道传回异步侧（通道满即 TCP 背压）。
 
 use crate::download::config::DownloadConfig;
+use crate::download::curlffi::{self, EasyHandle, Slist};
 use anyhow::{anyhow, bail, Result};
-use curl::easy::{Easy, HttpVersion, List, WriteError};
-use std::sync::Arc;
-use std::sync::Mutex;
-use std::time::Duration;
+use std::ffi::c_long;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-/// 确保 libcurl 全局初始化（内部 Once 保证幂等，重复调用无害）。
-fn ensure_curl_init() {
-    curl::init();
+/// 确保 libcurl 全局初始化（进程内加载一次，重复调用无害）。
+fn ensure_curl_init() -> Result<()> {
+    curlffi::ensure_init().map_err(anyhow::Error::msg)
 }
 
 /// 探测结果：总长（0 表示未知）与 Range 支持情况。
@@ -35,7 +35,27 @@ pub enum CurlMsg {
     /// 到目标主机的空闲连接，worker 据此跨段复用连接（每段省一次 DNS/TCP/TLS
     /// 握手，也避免向服务器暴露「高频新建连接」的爬虫特征）。接收端丢弃时
     /// 句柄随通道一起销毁，连接自然关闭。
-    End(Result<(), curl::Error>, Easy),
+    End(Result<(), curlffi::CurlError>, EasyHandle),
+}
+
+/// 分段/流式下载的消息接收端：Drop 时置位取消标志，curl 进度回调随即以
+/// ABORTED_BY_CALLBACK 中止传输（等价 curl-rust 的 transfer drop-abort；
+/// 服务器无数据流动时也能在进度回调周期内退出，不再等低速超时兜底）。
+pub struct SegmentStream {
+    rx: tokio::sync::mpsc::Receiver<CurlMsg>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl SegmentStream {
+    pub async fn recv(&mut self) -> Option<CurlMsg> {
+        self.rx.recv().await
+    }
+}
+
+impl Drop for SegmentStream {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Relaxed);
+    }
 }
 
 /// 基于 libcurl 的 HTTP 客户端（线程安全，可跨任务共享）。
@@ -92,27 +112,22 @@ fn update_header_state(st: &mut HeaderState, data: &[u8]) {
     }
 }
 
-/// 把 curl 错误转成带关键词的中文文案（供 map_error_code 匹配）。
-pub fn curl_error_text(e: &curl::Error) -> String {
-    if e.is_operation_timedout() {
-        "连接/读超时(timeout)".to_string()
-    } else if e.is_couldnt_resolve_host() {
-        "无法解析主机(dns error)".to_string()
-    } else if e.is_couldnt_connect() {
-        "连接失败(connect)".to_string()
-    } else if e.is_partial_file() {
-        "响应提前结束(partial)".to_string()
-    } else if e.is_write_error() || e.is_aborted_by_callback() {
-        "传输被中止".to_string()
-    } else {
-        e.to_string()
+/// 把 curl 错误转成带关键词的中文文案（供 map_error_code 按关键词映射错误码）。
+pub fn curl_error_text(e: &curlffi::CurlError) -> String {
+    match e.code() {
+        curlffi::CURLE_OPERATION_TIMEDOUT => "连接/读超时(timeout)".to_string(),
+        curlffi::CURLE_COULDNT_RESOLVE_HOST => "无法解析主机(dns error)".to_string(),
+        curlffi::CURLE_COULDNT_CONNECT => "连接失败(connect)".to_string(),
+        curlffi::CURLE_PARTIAL_FILE => "响应提前结束(partial)".to_string(),
+        curlffi::CURLE_WRITE_ERROR | curlffi::CURLE_ABORTED_BY_CALLBACK => "传输被中止".to_string(),
+        _ => e.to_string(),
     }
 }
 
 impl HttpClient {
     /// 依据下载配置构建客户端（解析 UA/Referer/自定义头）。
     pub fn new(config: &DownloadConfig) -> Result<Self> {
-        ensure_curl_init();
+        ensure_curl_init()?;
         let ua = if config.user_agent.trim().is_empty() {
             crate::download::config::default_user_agent()
         } else {
@@ -206,9 +221,9 @@ impl HttpClient {
         url: &str,
         range: Option<(u64, u64)>,
         encoding: &str,
-    ) -> Result<Easy> {
-        ensure_curl_init();
-        let mut easy = Easy::new();
+    ) -> Result<EasyHandle> {
+        ensure_curl_init()?;
+        let mut easy = EasyHandle::new()?;
         self.apply_request_opts(&mut easy, url, range, encoding)?;
         Ok(easy)
     }
@@ -217,45 +232,52 @@ impl HttpClient {
     /// 均被覆盖；探测阶段设置的总超时在此清零（下载依赖低速兜底 + async 侧读超时）。
     fn apply_request_opts(
         &self,
-        easy: &mut Easy,
+        easy: &mut EasyHandle,
         url: &str,
         range: Option<(u64, u64)>,
         encoding: &str,
     ) -> Result<()> {
-        easy.url(&Self::normalize_url(url))?;
-        easy.useragent(&self.user_agent)?;
+        easy.set_str(curlffi::OPT_URL, &Self::normalize_url(url))?;
+        easy.set_str(curlffi::OPT_USERAGENT, &self.user_agent)?;
         if let Some(r) = &self.referer {
-            easy.referer(r)?;
+            easy.set_str(curlffi::OPT_REFERER, r)?;
         }
         if !self.headers.is_empty() {
-            let mut list = List::new();
+            let mut list = Slist::new();
             for (name, value) in &self.headers {
                 list.append(&format!("{name}: {value}"))?;
             }
-            easy.http_headers(list)?;
+            // 链表所有权移交句柄（libcurl 不拷贝，perform 期间仍要读取）
+            easy.set_slist(curlffi::OPT_HTTPHEADER, list)?;
         }
-        easy.accept_encoding(encoding)?;
+        easy.set_str(curlffi::OPT_ACCEPT_ENCODING, encoding)?;
         if let Some((start, end)) = range {
-            easy.range(&format!("{start}-{end}"))?;
+            easy.set_str(curlffi::OPT_RANGE, &format!("{start}-{end}"))?;
         }
-        easy.follow_location(true)?;
-        easy.max_redirections(10)?;
-        easy.connect_timeout(Duration::from_secs(self.timeout))?;
+        easy.set_long(curlffi::OPT_FOLLOWLOCATION, 1)?;
+        easy.set_long(curlffi::OPT_MAXREDIRS, 10)?;
+        easy.set_long(
+            curlffi::OPT_CONNECTTIMEOUT_MS,
+            (self.timeout * 1000) as c_long,
+        )?;
         // HTTPS 走 HTTP/2（ALPN 协商，失败自动回落 1.1）；HTTP 保持 1.1（不尝试 h2c）。
-        easy.http_version(HttpVersion::V2TLS)?;
+        easy.set_long(
+            curlffi::OPT_HTTP_VERSION,
+            curlffi::HTTP_VERSION_2TLS as c_long,
+        )?;
         // 低速兜底：服务器长时间无数据传输（卡死/静默）时，让阻塞线程自行退出。
         // 否则 async 侧读超时放弃段、接收端被丢弃后，spawn_blocking 里的 curl 仍会
         // 阻塞在 recv() 上无期限地占用一个 blocking 线程（泄漏）。语义与 async 侧
         // 「两次 chunk 间隔超时」一致：正常传输有数据流动不会触发。
-        easy.low_speed_limit(1)?;
-        easy.low_speed_time(Duration::from_secs(self.timeout))?;
+        easy.set_long(curlffi::OPT_LOW_SPEED_LIMIT, 1)?;
+        easy.set_long(curlffi::OPT_LOW_SPEED_TIME, self.timeout as c_long)?;
         // 清除探测阶段可能设置的整段总超时（0=禁用）
-        easy.timeout(Duration::ZERO)?;
+        easy.set_long(curlffi::OPT_TIMEOUT_MS, 0)?;
         Ok(())
     }
 
     /// 分段/探测用的 Easy 句柄：强制 `Accept-Encoding: identity`，拿原始字节。
-    pub fn easy(&self, url: &str, range: Option<(u64, u64)>) -> Result<Easy> {
+    pub fn easy(&self, url: &str, range: Option<(u64, u64)>) -> Result<EasyHandle> {
         self.easy_with_encoding(url, range, "identity")
     }
 
@@ -266,13 +288,10 @@ impl HttpClient {
     /// 连接缓存，空闲连接仍然可复用。
     pub fn stream_segment_warm(
         &self,
-        mut easy: Easy,
+        mut easy: EasyHandle,
         url: &str,
         range: Option<(u64, u64)>,
-    ) -> Result<(
-        tokio::sync::mpsc::Receiver<CurlMsg>,
-        tokio::task::JoinHandle<()>,
-    )> {
+    ) -> Result<(SegmentStream, tokio::task::JoinHandle<()>)> {
         easy.reset();
         self.stream_impl_with(easy, url, range, "identity")
     }
@@ -283,33 +302,21 @@ impl HttpClient {
         &self,
         url: &str,
         range: Option<(u64, u64)>,
-    ) -> Result<(
-        tokio::sync::mpsc::Receiver<CurlMsg>,
-        tokio::task::JoinHandle<()>,
-    )> {
+    ) -> Result<(SegmentStream, tokio::task::JoinHandle<()>)> {
         self.stream_impl(url, range, "identity")
     }
 
     /// 整文件流式下载（单连接）：无 Range，请求 gzip/deflate 由 libcurl 自动解压。
-    pub fn stream_whole(
-        &self,
-        url: &str,
-    ) -> Result<(
-        tokio::sync::mpsc::Receiver<CurlMsg>,
-        tokio::task::JoinHandle<()>,
-    )> {
+    pub fn stream_whole(&self, url: &str) -> Result<(SegmentStream, tokio::task::JoinHandle<()>)> {
         self.stream_impl(url, None, "gzip, deflate")
     }
 
     /// 整文件流式下载的预热句柄变体（语义同 `stream_segment_warm`）。
     pub fn stream_whole_warm(
         &self,
-        mut easy: Easy,
+        mut easy: EasyHandle,
         url: &str,
-    ) -> Result<(
-        tokio::sync::mpsc::Receiver<CurlMsg>,
-        tokio::task::JoinHandle<()>,
-    )> {
+    ) -> Result<(SegmentStream, tokio::task::JoinHandle<()>)> {
         easy.reset();
         self.stream_impl_with(easy, url, None, "gzip, deflate")
     }
@@ -319,11 +326,8 @@ impl HttpClient {
         url: &str,
         range: Option<(u64, u64)>,
         encoding: &str,
-    ) -> Result<(
-        tokio::sync::mpsc::Receiver<CurlMsg>,
-        tokio::task::JoinHandle<()>,
-    )> {
-        ensure_curl_init();
+    ) -> Result<(SegmentStream, tokio::task::JoinHandle<()>)> {
+        ensure_curl_init()?;
         let easy = self.easy_with_encoding(url, range, encoding)?;
         self.stream_impl_with(easy, url, range, encoding)
     }
@@ -331,22 +335,20 @@ impl HttpClient {
     /// 流式下载的公共实现：`easy` 可为新建句柄或探测复用的预热句柄。
     fn stream_impl_with(
         &self,
-        mut easy: Easy,
+        mut easy: EasyHandle,
         url: &str,
         range: Option<(u64, u64)>,
         encoding: &str,
-    ) -> Result<(
-        tokio::sync::mpsc::Receiver<CurlMsg>,
-        tokio::task::JoinHandle<()>,
-    )> {
-        ensure_curl_init();
+    ) -> Result<(SegmentStream, tokio::task::JoinHandle<()>)> {
+        ensure_curl_init()?;
         self.apply_request_opts(&mut easy, url, range, encoding)?;
         let (tx, rx) = tokio::sync::mpsc::channel::<CurlMsg>(4);
+        let cancel = curlffi::abort_flag();
 
         // 头回调：状态行更新 status，空行表示一个响应头块结束 → 发送 Headers。
         let tx_headers = tx.clone();
         let mut status = 0u32;
-        easy.header_function(move |data: &[u8]| {
+        easy.set_header_callback(Box::new(move |data: &[u8]| {
             let line = String::from_utf8_lossy(data);
             if let Some(s) = parse_status_line(&line) {
                 status = s;
@@ -365,27 +367,31 @@ impl HttpClient {
                 return false; // 接收端已丢弃，中止传输
             }
             true
-        })?;
+        }))?;
 
+        // 写回调：通道满/接收端已丢弃 → 返回 0，curl 以 CURLE_WRITE_ERROR 中止。
         let tx_write = tx.clone();
-        let tx_end = tx;
-        easy.write_function(move |data: &[u8]| -> Result<usize, WriteError> {
+        easy.set_write_callback(Box::new(move |data: &[u8]| {
             if tx_write
                 .blocking_send(CurlMsg::Data(data.to_vec()))
                 .is_err()
             {
-                return Ok(0); // 0 → curl 以 CURLE_WRITE_ERROR 中止
+                return 0;
             }
-            Ok(data.len())
-        })?;
+            data.len()
+        }))?;
+
+        // 进度回调：取消标志置位即中止（取消/暂停/接收端丢弃共用该标志）
+        easy.set_xferinfo_callback(curlffi::xferinfo_check_cancel(Arc::clone(&cancel)))?;
 
         let handle = tokio::task::spawn_blocking(move || {
             let result = easy.perform();
             // 归还句柄（连接缓存随句柄保留）；接收端已丢弃则发送失败，句柄就地销毁
-            let _ = tx_end.blocking_send(CurlMsg::End(result, easy));
+            let _ = tx.blocking_send(CurlMsg::End(result, easy));
         });
-        Ok((rx, handle))
+        Ok((SegmentStream { rx, cancel }, handle))
     }
+
     /// 异步探测：GET `Range: bytes=0-0` 权威探测总长与 Range 支持，可被取消。
     /// 成功且连接「干净收尾」时一并返回该 Easy 句柄——其连接缓存保留了到
     /// 目标主机的空闲连接，可供首个 worker 复用（省一次 DNS/TCP/TLS 握手）。
@@ -393,12 +399,15 @@ impl HttpClient {
         &self,
         url: &str,
         cancel: &CancellationToken,
-    ) -> Result<(ProbeInfo, Option<Easy>)> {
+    ) -> Result<(ProbeInfo, Option<EasyHandle>)> {
         let this = self.clone();
         let url_owned = url.to_string();
-        let (tx, rx) = tokio::sync::oneshot::channel::<(Result<ProbeInfo, String>, Option<Easy>)>();
+        let cancel_flag = curlffi::abort_flag();
+        let flag_for_task = Arc::clone(&cancel_flag);
+        let (tx, rx) =
+            tokio::sync::oneshot::channel::<(Result<ProbeInfo, String>, Option<EasyHandle>)>();
         let join = tokio::task::spawn_blocking(move || {
-            let result = this.probe_blocking(&url_owned);
+            let result = this.probe_blocking(&url_owned, &flag_for_task);
             let _ = tx.send(result);
         });
 
@@ -409,6 +418,8 @@ impl HttpClient {
                 Err(_) => Err(anyhow!("探测任务异常退出")),
             },
             _ = cancel.cancelled() => {
+                // 置位取消标志，进度回调随即中止探测传输，阻塞线程尽快退出
+                cancel_flag.store(true, Ordering::Relaxed);
                 join.abort();
                 bail!("下载已取消")
             }
@@ -418,39 +429,48 @@ impl HttpClient {
     /// 阻塞探测实现（在 spawn_blocking 内执行）。返回值第二项为可复用的
     /// Easy 句柄：仅当 206 响应被完整消费（传输干净结束、空闲连接入缓存）
     /// 时才有值；掐断过 body 或请求失败均返回 None。
-    fn probe_blocking(&self, url: &str) -> (Result<ProbeInfo, String>, Option<Easy>) {
+    fn probe_blocking(
+        &self,
+        url: &str,
+        cancel: &Arc<AtomicBool>,
+    ) -> (Result<ProbeInfo, String>, Option<EasyHandle>) {
         let url = Self::normalize_url(url);
         let mut easy = match self.easy(&url, Some((0, 0))) {
             Ok(e) => e,
             Err(e) => return (Err(format!("{e:#}")), None),
         };
-        if let Err(e) = easy.timeout(Duration::from_secs(self.timeout)) {
-            return (Err(curl_error_text(&e)), None);
+        if let Err(e) = easy.set_long(curlffi::OPT_TIMEOUT_MS, (self.timeout * 1000) as c_long) {
+            return (Err(format!("{e:#}")), None);
         }
 
         let state = Arc::new(Mutex::new(HeaderState::default()));
         let cb = Arc::clone(&state);
-        if let Err(e) = easy.header_function(move |data: &[u8]| {
+        if let Err(e) = easy.set_header_callback(Box::new(move |data: &[u8]| {
             update_header_state(&mut cb.lock().unwrap(), data);
             true
-        }) {
-            return (Err(curl_error_text(&e)), None);
+        })) {
+            return (Err(format!("{e:#}")), None);
         }
         // 206：完整读掉极小的 body（Range 0-0 → 1 字节），让 perform 干净结束、
         // 空闲连接进入句柄缓存供首个 worker 复用；其余状态码（200 整文件/重定向
         // 带体等）：立即掐断，避免为探测拖回整个文件（此类连接不可复用）。
         let cb_write = Arc::clone(&state);
-        if let Err(e) = easy.write_function(move |data: &[u8]| -> Result<usize, WriteError> {
+        if let Err(e) = easy.set_write_callback(Box::new(move |data: &[u8]| {
             let mut st = cb_write.lock().unwrap();
             if st.status == 206 && st.consumed + data.len() as u64 <= PROBE_BODY_CAP {
                 st.consumed += data.len() as u64;
-                Ok(data.len())
+                data.len()
             } else {
                 st.aborted = true;
-                Ok(0) // curl 以 CURLE_WRITE_ERROR 中止
+                0 // curl 以 CURLE_WRITE_ERROR 中止
             }
-        }) {
-            return (Err(curl_error_text(&e)), None);
+        })) {
+            return (Err(format!("{e:#}")), None);
+        }
+        if let Err(e) =
+            easy.set_xferinfo_callback(curlffi::xferinfo_check_cancel(Arc::clone(cancel)))
+        {
+            return (Err(format!("{e:#}")), None);
         }
 
         let perf = easy.perform();
@@ -533,19 +553,20 @@ impl HttpClient {
     }
 
     /// HEAD 请求拿 Content-Length（200 无总长的兜底）。
-    fn head_total_blocking(&self, url: &str) -> Result<Option<u64>, String> {
+    fn head_total_blocking(&self, url: &str) -> std::result::Result<Option<u64>, String> {
         let mut easy = self.easy(url, None).map_err(|e| format!("{e:#}"))?;
-        easy.nobody(true).map_err(|e| curl_error_text(&e))?; // HEAD
-        easy.timeout(Duration::from_secs(self.timeout))
-            .map_err(|e| curl_error_text(&e))?;
+        easy.set_long(curlffi::OPT_NOBODY, 1)
+            .map_err(|e| format!("{e:#}"))?; // HEAD
+        easy.set_long(curlffi::OPT_TIMEOUT_MS, (self.timeout * 1000) as c_long)
+            .map_err(|e| format!("{e:#}"))?;
 
         let state = Arc::new(Mutex::new(HeaderState::default()));
         let cb = Arc::clone(&state);
-        easy.header_function(move |data| {
+        easy.set_header_callback(Box::new(move |data: &[u8]| {
             update_header_state(&mut cb.lock().unwrap(), data);
             true
-        })
-        .map_err(|e| curl_error_text(&e))?;
+        }))
+        .map_err(|e| format!("{e:#}"))?;
         let _ = easy.perform();
         let st = state.lock().unwrap();
         Ok(st
@@ -601,8 +622,8 @@ mod tests {
     #[test]
     fn curl_error_text_falls_back_to_display() {
         // 无效方案 URL 在 perform 时报 CURLE_UNSUPPORTED_PROTOCOL，文本非空
-        let mut easy = curl::easy::Easy::new();
-        easy.url("not-a-real-url").unwrap();
+        let mut easy = EasyHandle::new().unwrap();
+        easy.set_str(curlffi::OPT_URL, "not-a-real-url").unwrap();
         let e = easy.perform().unwrap_err();
         assert!(!curl_error_text(&e).is_empty());
     }

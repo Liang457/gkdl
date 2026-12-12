@@ -32,6 +32,14 @@ jobs:
       - name: Clippy 静态检查
         run: cargo clippy --all-targets --locked -- -D warnings
 
+      # 传输层运行时动态加载 libcurl：测试进程按 exe 目录搜索 DLL，先落一份
+      - name: 下载 libcurl-x64.dll（官方 curl.se mingw 构建，固定版本）
+        run: |
+          Invoke-WebRequest -Uri "https://curl.se/windows/dl-8.24.0_1/curl-8.24.0_1-win64-mingw.zip" -OutFile curl.zip
+          Expand-Archive -Path curl.zip -DestinationPath curl_dist
+          New-Item -ItemType Directory -Force -Path target\debug | Out-Null
+          Copy-Item curl_dist\curl-8.24.0_1-win64-mingw\bin\libcurl-x64.dll target\debug\
+
       - name: 运行测试
         run: cargo test --locked
 
@@ -75,10 +83,16 @@ jobs:
           name: gkdl-windows-x86_64
           path: artifact
 
+      # 分发包 = gkdl.exe + libcurl-x64.dll（官方 curl.se mingw 构建，固定版本 URL）
+      - name: 下载 libcurl-x64.dll
+        run: |
+          wget -q "https://curl.se/windows/dl-8.24.0_1/curl-8.24.0_1-win64-mingw.zip" -O curl.zip
+          unzip -j curl.zip "curl-8.24.0_1-win64-mingw/bin/libcurl-x64.dll" -d artifact
+
       - name: 打包 zip
         run: |
           cd artifact
-          zip "../gkdl-v${GITHUB_REF_NAME#v}-windows-x86_64.zip" gkdl.exe
+          zip "../gkdl-v${GITHUB_REF_NAME#v}-windows-x86_64.zip" gkdl.exe libcurl-x64.dll
 
       - name: 创建 Release 并上传产物
         env:
