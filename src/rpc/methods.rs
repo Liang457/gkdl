@@ -303,10 +303,9 @@ pub const ENABLED_FEATURES: &[&str] = &["Threaded DNS", "Message Digest", "XML-R
 /// 版本条目从 curl_version() 字符串解析，加载失败时仅保留静态条目。
 fn enabled_features() -> Vec<String> {
     let mut v: Vec<String> = ENABLED_FEATURES.iter().map(|s| (*s).to_string()).collect();
-    v.push(format!(
-        "libcurl {}",
-        curlffi::version_component("libcurl").unwrap_or_default()
-    ));
+    if let Some(s) = curlffi::version_component("libcurl") {
+        v.push(format!("libcurl {s}"));
+    }
     if let Some(s) = curlffi::tls_version() {
         v.push(format!("TLS: {s}"));
     }

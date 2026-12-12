@@ -1,7 +1,6 @@
 //! 下载引擎：源探测、工作窃取调度、多连接分段下载与落盘。
 
 pub mod config;
-/// libcurl FFI 绑定层：运行时动态加载，unsafe 集中于此。
 pub mod curlffi;
 pub mod detector;
 pub mod engine;

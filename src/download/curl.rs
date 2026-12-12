@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
-/// 确保 libcurl 全局初始化（进程内加载一次，重复调用无害）。
+/// 确保 libcurl 全局初始化（进程内加载一次，重复调用无害）；EasyHandle::new 内另有兜底闸门。
 fn ensure_curl_init() -> Result<()> {
     curlffi::ensure_init().map_err(anyhow::Error::msg)
 }
@@ -222,7 +222,6 @@ impl HttpClient {
         range: Option<(u64, u64)>,
         encoding: &str,
     ) -> Result<EasyHandle> {
-        ensure_curl_init()?;
         let mut easy = EasyHandle::new()?;
         self.apply_request_opts(&mut easy, url, range, encoding)?;
         Ok(easy)
@@ -327,7 +326,6 @@ impl HttpClient {
         range: Option<(u64, u64)>,
         encoding: &str,
     ) -> Result<(SegmentStream, tokio::task::JoinHandle<()>)> {
-        ensure_curl_init()?;
         let easy = self.easy_with_encoding(url, range, encoding)?;
         self.stream_impl_with(easy, url, range, encoding)
     }
@@ -340,7 +338,6 @@ impl HttpClient {
         range: Option<(u64, u64)>,
         encoding: &str,
     ) -> Result<(SegmentStream, tokio::task::JoinHandle<()>)> {
-        ensure_curl_init()?;
         self.apply_request_opts(&mut easy, url, range, encoding)?;
         let (tx, rx) = tokio::sync::mpsc::channel::<CurlMsg>(4);
         let cancel = curlffi::abort_flag();

@@ -62,20 +62,20 @@ pub const CURLE_WRITE_ERROR: CurlCode = 23;
 pub const CURLE_OPERATION_TIMEDOUT: CurlCode = 28;
 pub const CURLE_ABORTED_BY_CALLBACK: CurlCode = 42;
 
-/// CURL_GLOBAL_SSL | CURL_GLOBAL_ALL 等组合的默认值
+/// 值 3 即 CURL_GLOBAL_ALL（= CURL_GLOBAL_SSL | CURL_GLOBAL_WIN32），等同 CURL_GLOBAL_DEFAULT
 const GLOBAL_DEFAULT: c_long = 3;
 
-// ---------- 动态加载与符号表（12 个函数指针） ----------
+// ---------- 动态加载与符号表（11 个函数指针） ----------
 
 type GlobalInitFn = unsafe extern "C" fn(c_long) -> CurlCode;
-type GlobalCleanupFn = unsafe extern "C" fn() -> CurlCode;
 type EasyInitFn = unsafe extern "C" fn() -> *mut c_void;
-type EasyCleanupFn = unsafe extern "C" fn(*mut c_void) -> CurlCode;
+type EasyCleanupFn = unsafe extern "C" fn(*mut c_void);
 type EasyResetFn = unsafe extern "C" fn(*mut c_void);
 /// curl_easy_setopt 为 C 变参函数，Rust 侧用变参函数指针声明
 type EasySetoptFn = unsafe extern "C" fn(*mut c_void, CurlOption, ...) -> CurlCode;
 type EasyPerformFn = unsafe extern "C" fn(*mut c_void) -> CurlCode;
-type EasyGetinfoFn = unsafe extern "C" fn(*mut c_void, CurlOption, *mut c_void) -> CurlCode;
+/// curl_easy_getinfo 同为 C 变参函数，声明与 setopt 一致
+type EasyGetinfoFn = unsafe extern "C" fn(*mut c_void, CurlOption, ...) -> CurlCode;
 type EasyStrerrorFn = unsafe extern "C" fn(CurlCode) -> *const c_char;
 type SlistAppendFn = unsafe extern "C" fn(*mut c_void, *const c_char) -> *mut c_void;
 type SlistFreeAllFn = unsafe extern "C" fn(*mut c_void);
@@ -90,9 +90,6 @@ struct LibCurl {
     /// 保活：函数指针在整个进程生命周期内有效
     _lib: Library,
     global_init: GlobalInitFn,
-    /// 保留符号位：库与句柄缓存随进程存活，不做进程级清理调用
-    #[allow(dead_code)]
-    cleanup: GlobalCleanupFn,
     easy_init: EasyInitFn,
     easy_cleanup: EasyCleanupFn,
     easy_reset: EasyResetFn,
@@ -138,12 +135,10 @@ fn load_library() -> Result<LibCurl, String> {
     let slist_free_all: SlistFreeAllFn = symbol(&lib, "curl_slist_free_all")?;
     let version: VersionFn = symbol(&lib, "curl_version")?;
     let global_init: GlobalInitFn = symbol(&lib, "curl_global_init")?;
-    let cleanup: GlobalCleanupFn = symbol(&lib, "curl_global_cleanup")?;
 
     let loaded = LibCurl {
         _lib: lib,
         global_init,
-        cleanup,
         easy_init,
         easy_cleanup,
         easy_reset,
@@ -401,6 +396,7 @@ impl EasyHandle {
     }
 
     /// 设置链表选项：链表所有权移交句柄（libcurl 不拷贝，读取发生在 perform 期间）。
+    /// 每次传输前注册一次；重复注册必须先 reset()。
     pub fn set_slist(&mut self, opt: CurlOption, list: Slist) -> Result<()> {
         let code = unsafe { (lib().easy_setopt)(self.ptr, opt, list.head) };
         self.check(code)?;
@@ -418,6 +414,8 @@ impl EasyHandle {
     }
 
     /// 注册头回调。返回 false 即中止传输（CURLE_WRITE_ERROR）。
+    /// 每次传输前注册一次；重复注册必须先 reset()——注册时旧闭包先被释放，
+    /// setopt 失败会残留指向已释放闭包的 userdata 指针。
     pub fn set_header_callback(&mut self, f: HeaderCb) -> Result<()> {
         let ud = Box::into_raw(Box::new(f));
         self.header_cb = Some(unsafe { Box::from_raw(ud) });
@@ -427,6 +425,8 @@ impl EasyHandle {
     }
 
     /// 注册写回调。返回实际处理的字节数；小于入参即中止传输。
+    /// 每次传输前注册一次；重复注册必须先 reset()——注册时旧闭包先被释放，
+    /// setopt 失败会残留指向已释放闭包的 userdata 指针。
     pub fn set_write_callback(&mut self, f: WriteCb) -> Result<()> {
         let ud = Box::into_raw(Box::new(f));
         self.write_cb = Some(unsafe { Box::from_raw(ud) });
@@ -437,6 +437,8 @@ impl EasyHandle {
 
     /// 注册进度回调并启用（NOPROGRESS=0）。返回非零即中止传输
     /// （ABORTED_BY_CALLBACK）。取消机制依赖此回调周期性检查取消标志。
+    /// 每次传输前注册一次；重复注册必须先 reset()——注册时旧闭包先被释放，
+    /// setopt 失败会残留指向已释放闭包的 userdata 指针。
     pub fn set_xferinfo_callback(&mut self, f: XferinfoCb) -> Result<()> {
         let ud = Box::into_raw(Box::new(f));
         self.xferinfo_cb = Some(unsafe { Box::from_raw(ud) });
@@ -460,10 +462,21 @@ impl EasyHandle {
     pub fn perform_collect(&mut self) -> (std::result::Result<(), CurlError>, u32, Vec<u8>) {
         let buf = Arc::new(Mutex::new(Vec::new()));
         let slot = Arc::clone(&buf);
-        let _ = self.set_write_callback(Box::new(move |data: &[u8]| {
+        // 注册失败必须上报：无写回调时响应体落到 libcurl 默认 stdout，传输却显示成功
+        if let Err(e) = self.set_write_callback(Box::new(move |data: &[u8]| {
             slot.lock().unwrap().extend_from_slice(data);
             data.len()
-        }));
+        })) {
+            // setopt 失败拿不到 ERRORBUFFER 细节，按写失败上报，anyhow 文案进 detail
+            return (
+                Err(CurlError {
+                    code: CURLE_WRITE_ERROR,
+                    detail: format!("{e:#}"),
+                }),
+                0,
+                Vec::new(),
+            );
+        }
         let result = self.perform();
         let status = self.response_code().unwrap_or(0);
         let data = std::mem::take(&mut *buf.lock().unwrap());
@@ -472,13 +485,7 @@ impl EasyHandle {
 
     pub fn response_code(&self) -> std::result::Result<u32, CurlError> {
         let mut v: c_long = 0;
-        let code = unsafe {
-            (lib().easy_getinfo)(
-                self.ptr,
-                INFO_RESPONSE_CODE,
-                &mut v as *mut c_long as *mut c_void,
-            )
-        };
+        let code = unsafe { (lib().easy_getinfo)(self.ptr, INFO_RESPONSE_CODE, &mut v) };
         if code == CURLE_OK {
             Ok(v.max(0) as u32)
         } else {
@@ -587,7 +594,7 @@ mod tests {
     }
 
     #[test]
-    fn easy_handle_setopt_and_collect_roundtrip() {
+    fn easy_handle_setopt_reset_lifecycle() {
         // 句柄创建/选项设置/reset/回调注册/释放全流程不崩溃
         let mut easy = EasyHandle::new().unwrap();
         easy.set_str(OPT_URL, "http://127.0.0.1:1/x").unwrap();
@@ -607,9 +614,8 @@ mod tests {
     #[test]
     fn tls_backend_detected_when_loaded() {
         // 官方 mingw 构建（LibreSSL）与常见系统构建（OpenSSL）均能识别 TLS 后端
-        if ensure_init().is_ok() && !version_string().is_empty() {
-            let tls = tls_version();
-            assert!(tls.is_some(), "版本串应含 TLS 后端: {}", version_string());
-        }
+        ensure_init().unwrap();
+        let tls = tls_version();
+        assert!(tls.is_some(), "版本串应含 TLS 后端: {}", version_string());
     }
 }
