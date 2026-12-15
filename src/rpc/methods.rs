@@ -293,12 +293,12 @@ async fn list_tasks_status(tasks: impl Iterator<Item = Arc<Task>>) -> Value {
 ///
 /// 未实现的 `BitTorrent`/`Metalink`/`Firefox3 Cookie` 不声明（实现后加入此处即对外启用）；
 /// 分段下载强制 identity 编码，不声明 GZip；`HTTPS`/`HTTP/2` 由 [`enabled_features`]
-/// 的运行时条目（`TLS: <后端>`、`nghttp2 <版本>`）取代，避免重叠。AriaNg 会把
+/// 的运行时条目（`TLS: <后端> <版本>`、`nghttp2 <版本>`）取代，避免重叠。AriaNg 会把
 /// 数组逐项渲染到「已启用功能」。
 pub const ENABLED_FEATURES: &[&str] = &["Threaded DNS", "Message Digest", "XML-RPC"];
 
 /// 组装 getVersion 对外声明的特性列表：静态 [`ENABLED_FEATURES`] + 运行时库版本信息
-/// （`libcurl <版本>`、`TLS: <后端>`、`zlib <版本>`、`nghttp2 <版本>`）。
+/// （`libcurl <版本>`、`TLS: <后端> <版本>`、`zlib <版本>`、`nghttp2 <版本>`）。
 /// TLS 后端与 nghttp2 版本取代静态 `HTTPS` / `HTTP/2`，列表无重叠。
 /// 版本条目从 curl_version() 字符串解析，加载失败时仅保留静态条目。
 fn enabled_features() -> Vec<String> {
@@ -306,7 +306,7 @@ fn enabled_features() -> Vec<String> {
     if let Some(s) = curlffi::version_component("libcurl") {
         v.push(format!("libcurl {s}"));
     }
-    if let Some(s) = curlffi::tls_version() {
+    if let Some(s) = curlffi::tls_backend() {
         v.push(format!("TLS: {s}"));
     }
     if let Some(z) = curlffi::version_component("zlib") {
@@ -968,7 +968,10 @@ mod tests {
     fn enabled_features_include_runtime_versions() {
         let f = enabled_features();
         assert!(f.iter().any(|s| s.starts_with("libcurl ")));
-        assert!(f.iter().any(|s| s.starts_with("TLS: ")));
+        // TLS 条目带后端名，不是光杆版本号
+        assert!(f.iter().any(|s| s
+            .strip_prefix("TLS: ")
+            .is_some_and(|b| b.starts_with(char::is_alphabetic))));
         assert!(f.iter().any(|s| s.starts_with("zlib ")));
         assert!(f.iter().any(|s| s.starts_with("nghttp2 ")));
         assert!(!f

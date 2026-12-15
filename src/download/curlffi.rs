@@ -556,10 +556,13 @@ const TLS_BACKENDS: &[&str] = &[
     "AmiSSL",
 ];
 
-pub fn tls_version() -> Option<String> {
+/// TLS 后端条目，形如 `LibreSSL 4.4.1`；加载失败或版本串无识别后端时返回 None。
+pub fn tls_backend() -> Option<String> {
     version_string().split_whitespace().find_map(|t| {
         let (name, ver) = t.split_once('/')?;
-        TLS_BACKENDS.contains(&name).then(|| ver.to_string())
+        TLS_BACKENDS
+            .contains(&name)
+            .then(|| format!("{name} {ver}"))
     })
 }
 
@@ -615,7 +618,10 @@ mod tests {
     fn tls_backend_detected_when_loaded() {
         // 官方 mingw 构建（LibreSSL）与常见系统构建（OpenSSL）均能识别 TLS 后端
         ensure_init().unwrap();
-        let tls = tls_version();
+        let tls = tls_backend();
         assert!(tls.is_some(), "版本串应含 TLS 后端: {}", version_string());
+        let tls = tls.unwrap();
+        let name = tls.split(' ').next().unwrap();
+        assert!(TLS_BACKENDS.contains(&name), "TLS 条目应带后端名: {tls}");
     }
 }

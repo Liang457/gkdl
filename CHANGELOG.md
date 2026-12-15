@@ -1,5 +1,11 @@
 # 更新日志
 
+## 0.3.1
+
+- aria2.getVersion 的 TLS 条目补回后端名：此前 `curlffi::tls_version` 只回传版本号，
+  AriaNg「已启用功能」里显示成光杆 `TLS: 4.4.1`；函数更名 `tls_backend`，条目形如
+  `TLS: LibreSSL 4.4.1`（发行 zip 附带的官方 mingw DLL 即 LibreSSL 4.4.1）
+
 ## 0.3.0
 
 - 移除 curl crate（curl-sys 静态编译 curl 8.22.0，上游维护停滞），改为自写 FFI 绑定层 `src/download/curlffi.rs`，运行时动态加载 libcurl 8.x（唯一新增依赖 `libloading`）
