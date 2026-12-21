@@ -171,7 +171,7 @@ gkdl/
 
 ## 许可证
 
-MIT，详见 LICENSE。
+[AGPL-3.0-or-later](LICENSE)，Copyright © 2026 Cool-GK。分发修改版，或把 daemon 作为网络服务提供给他人使用时，须以同一协议公开对应源码。v0.3.1 及之前的发行版按 MIT 发布。
 
 ## 致谢
 
