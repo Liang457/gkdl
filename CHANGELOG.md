@@ -1,5 +1,16 @@
 # 更新日志
 
+## 0.3.2
+
+- 依赖升级，代码无改动：
+  - rusqlite 0.40 → 0.44（libsqlite3-sys 0.38 → 0.41），捆绑 SQLite 升到 3.55.0，
+    修掉 RUSTSEC-2026-0459 / CVE-2026-119375：特制的一对 db 与 wal 文件能让查询返回进程内存里的陈旧字节
+  - tray-icon 0.26 → 0.28、muda 0.21 → 0.22：带进上游修复——菜单打开期间调 set_icon / set_tooltip
+    触发 RefCell 双借用 panic、Windows 10 1809 以下调 uxtheme 深色模式序号崩溃、深色模式菜单图标缺失
+  - libloading 0.8 → 0.9、ico 0.4 → 0.6
+  - 锁文件全量刷新：serde_json 1.0.157（RUSTSEC-2026-0649 / 0650 / 0659）、tokio 1.55
+    （RUSTSEC-2026-0386，仅 Unix 的 AsyncFd）等
+
 ## 0.3.1
 
 - aria2.getVersion 的 TLS 条目补回后端名：此前 `curlffi::tls_version` 只回传版本号，

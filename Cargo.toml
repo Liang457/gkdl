@@ -1,6 +1,6 @@
 [package]
 name = "gkdl"
-version = "0.3.1"
+version = "0.3.2"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 
@@ -8,7 +8,7 @@ license = "AGPL-3.0-or-later"
 tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 # libcurl 动态加载封装（FFI 符号表见 src/download/curlffi.rs）
-libloading = "0.8"
+libloading = "0.9"
 # URL 同款 IDN 实现，用于中文域名转 punycode（curl 线程化 resolver 无 IDN）
 idna = "1"
 axum = { version = "0.8", features = ["ws", "json"] }
@@ -25,15 +25,15 @@ chrono = "0.4"
 futures-util = "0.3"
 sha2 = "0.11"
 yaml_serde = "0.10"
-rusqlite = { version = "0.40", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled"] }
 tar = "0.4"
 flate2 = "1"
 xz2 = "0.1"
-tray-icon = "0.26"
-muda = "0.21"
+tray-icon = "0.28"
+muda = "0.22"
 winit = "0.30"
 # 托盘图标与 exe 图标共用 assets/icon.ico（ICO 解码）
-ico = "0.4"
+ico = "0.6"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
