@@ -9,6 +9,9 @@ file.bin
 # 日志目录
 logs/
 
+# daemon 默认数据目录（config.yaml / hooks.txt / state.db），相对运行目录生成
+/gkdl/
+
 .qoder/
 .other/
 
