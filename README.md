@@ -176,3 +176,5 @@ gkdl/
 ## 致谢
 
 核心下载算法受 [aria2](https://github.com/aria2/aria2) 与 [PCL2](https://github.com/Hex-Dragon/PCL2) 启发，在此表示感谢。
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
