@@ -1,5 +1,18 @@
 # 更新日志
 
+## 0.3.3
+
+- 依赖升级，代码无改动：
+  - tray-icon 0.28 → 0.29（仅 KSNI 后端 Click 事件新增 activation_token，Windows 无变化）
+  - flate2 1.1.11 → 1.2.0：新增可选 Sirocco 后端与压缩状态复用接口，默认后端仍为 miniz_oxide；
+    锁文件随之新增可选依赖 sirocco 0.4.3、adler32furious 0.1.2
+  - thiserror 2.0.21 → 2.0.27
+  - tokio 1.55.0 → 1.55.1：修复 fs ReadDir 在 JoinError 后状态复位、io::copy_buf 在 EOF 后不再读、
+    rt::CURRENT_PARKER 并发使用、sync::broadcast 在互斥区外丢弃值
+  - 锁文件其余传递依赖刷新：cc 1.15.0 → 1.16.0、proc-macro2 1.0.107 → 1.0.113、
+    syn 3.0.10 → 3.0.12、rustix 1.1.6 → 1.1.7、wasm-bindgen 系列 0.2.130 → 0.2.131、
+    web-sys 0.3.107 → 0.3.108 等
+
 ## 0.3.2
 
 - 依赖升级，代码无改动：
