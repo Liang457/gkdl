@@ -1,6 +1,6 @@
 [package]
 name = "gkdl"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 
@@ -29,14 +29,18 @@ rusqlite = { version = "0.44", features = ["bundled"] }
 tar = "0.4"
 flate2 = "1"
 xz2 = "0.1"
-tray-icon = "0.29"
-muda = "0.22"
-winit = "0.30"
 # 托盘图标与 exe 图标共用 assets/icon.ico（ICO 解码）
 ico = "0.6"
 
 [target.'cfg(windows)'.dependencies]
+tray-icon = "0.29"
+muda = "0.22"
+winit = "0.30"
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# blocking API 需配套运行时特性；tokio 已在依赖树中，避免引入额外执行器
+ksni = { version = "0.4", default-features = false, features = ["blocking", "tokio"] }
 
 [target.'cfg(windows)'.build-dependencies]
 winresource = "0.1"

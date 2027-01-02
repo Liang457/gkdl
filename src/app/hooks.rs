@@ -74,22 +74,28 @@ fn split_command(line: &str) -> Vec<String> {
 }
 
 fn build_command(program: &str, args: &[String], file_str: &str) -> Command {
-    let is_ps1 = Path::new(program)
-        .extension()
-        .map(|e| e.eq_ignore_ascii_case("ps1"))
-        .unwrap_or(false);
-    let mut cmd = if is_ps1 {
-        // .ps1 用系统 PowerShell 执行；不用 -ExecutionPolicy Bypass
-        // （易触发杀软启发式检测），执行策略由用户通过 Set-ExecutionPolicy 或签名策略管理。
-        let mut c = Command::new("powershell");
-        c.arg("-NoProfile")
-            .arg("-NonInteractive")
-            .arg("-File")
-            .arg(program);
-        c
-    } else {
-        Command::new(program)
+    #[cfg(windows)]
+    let mut cmd = {
+        let is_ps1 = Path::new(program)
+            .extension()
+            .map(|e| e.eq_ignore_ascii_case("ps1"))
+            .unwrap_or(false);
+        if is_ps1 {
+            // .ps1 用系统 PowerShell 执行；不用 -ExecutionPolicy Bypass
+            // （易触发杀软启发式检测），执行策略由用户通过 Set-ExecutionPolicy 或签名策略管理。
+            let mut c = Command::new("powershell");
+            c.arg("-NoProfile")
+                .arg("-NonInteractive")
+                .arg("-File")
+                .arg(program);
+            c
+        } else {
+            Command::new(program)
+        }
     };
+    // 非 Windows 直接执行 program，不做解释器映射；脚本需自带可执行位与 shebang
+    #[cfg(not(windows))]
+    let mut cmd = Command::new(program);
     cmd.args(args).arg(file_str);
     cmd
 }

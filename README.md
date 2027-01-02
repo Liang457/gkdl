@@ -1,6 +1,6 @@
 # gkdl
 
-Rust 多线程下载器，兼容 aria2/AriaNg 的 JSON-RPC，带 Windows 系统托盘。
+Rust 多线程下载器，兼容 aria2/AriaNg 的 JSON-RPC，支持 Windows/Linux（含系统托盘）。
 
 ## 架构
 
@@ -11,7 +11,7 @@ AriaNg ──▶ gkdl daemon
            ├── 任务管理 (TaskManager: GID / 状态机 / 事件广播)
            ├── 下载引擎 (libcurl 传输 / 工作窃取调度 / 慢线程检测)
            ├── 状态存储 (SQLite: 段进度 / 断点续传)
-           └── 系统托盘 (打开 AriaNg / 退出)
+           └── 系统托盘 (Windows 托盘 / Linux 状态栏托盘；打开 AriaNg / 退出)
 ```
 
 ## 功能
@@ -32,22 +32,32 @@ AriaNg ──▶ gkdl daemon
 
 ### 构建
 
+Windows（PowerShell）：
+
 ```powershell
 cargo build --release
 # 产物: target\release\gkdl.exe
 ```
 
+Linux（bash）：
+
+```bash
+cargo build --release
+# 产物: target/release/gkdl
+```
+
 ### 直接下载
 
-```powershell
+```bash
 gkdl download <url> [-o <path>] [-s 8] [--max-speed <B/s>] [--sha256 <hex>] [--memory-threshold <B>] [--no-memory] [--no-compression]
 ```
 
 ### daemon（后台 + RPC + 托盘）
 
-```powershell
+```bash
 gkdl daemon [--config <path>] [--port 6800] [--rpc-secret <secret>] [--no-tray]
-# 首次运行自动生成 %APPDATA%\gkdl\config.yaml
+# Windows 首次运行自动生成 %APPDATA%\gkdl\config.yaml
+# Linux 首次运行自动生成 $XDG_CONFIG_HOME/gkdl/config.yaml（默认 ~/.config/gkdl/config.yaml）
 ```
 
 `--host`/`--port`/`--rpc-secret` 未显式传入时使用配置文件中的 `daemon.*` 值。
@@ -64,14 +74,17 @@ WS:    ws://127.0.0.1:6800/jsonrpc
 
 ### 控制任务
 
-```powershell
+```bash
 gkdl add <url> [-d <dir>] [-o <name>]
 gkdl pause|resume|remove <gid>
 ```
 
 ## 配置文件
 
-`%APPDATA%\gkdl\config.yaml`，优先级：默认值 < 配置文件 < 命令行参数。核心字段：
+- Windows：`%APPDATA%\gkdl\config.yaml`
+- Linux：`$XDG_CONFIG_HOME/gkdl/config.yaml`；未设置或为空时用 `~/.config/gkdl/config.yaml`
+
+优先级：默认值 < 配置文件 < 命令行参数。核心字段：
 
 ```yaml
 daemon:
@@ -117,9 +130,11 @@ hook:
 
 ## 下载后命令
 
-daemon 模式读 `hooks.txt`（首次自动生成），每行一条命令，下载文件路径作为最后一个参数传入；`.ps1` 用 `powershell -NoProfile -NonInteractive -File` 执行。可用环境变量 `GKDL_URL / GKDL_GID / GKDL_SIZE / GKDL_SHA256`。仅任务成功且 SHA-256 通过后触发。CLI 直连模式用 `--post-script <script>` 指定单个脚本。
+daemon 模式读 `hooks.txt`（首次自动生成），每行一条命令，下载文件路径作为最后一个参数传入。可用环境变量 `GKDL_URL / GKDL_GID / GKDL_SIZE / GKDL_SHA256`。仅任务成功且 SHA-256 通过后触发。CLI 直连模式用 `--post-script <script>` 指定单个脚本。
 
-命令默认以 `hook.hide_window: true` **静默运行**（`CREATE_NO_WINDOW`，控制台类子进程如 `powershell`/`.bat` 不弹出黑窗口），stdout/stderr 仍转发到日志；设为 `false` 可恢复弹窗（便于调试交互式命令，但交互命令会在无控制台环境下挂起直至超时，建议 hook 使用非交互命令）。
+Windows 上 `.ps1` 用 `powershell -NoProfile -NonInteractive -File` 执行；Linux 等非 Windows 平台不做解释器包装，直接执行 program，脚本需自带可执行位和 shebang（如 `#!/bin/sh`）。
+
+Windows 上命令默认以 `hook.hide_window: true` **静默运行**（`CREATE_NO_WINDOW`，控制台类子进程如 `powershell`/`.bat` 不弹出黑窗口），stdout/stderr 仍转发到日志；设为 `false` 可恢复弹窗（便于调试交互式命令，但交互命令会在无控制台环境下挂起直至超时，建议 hook 使用非交互命令）。
 
 ## 目录结构
 
@@ -152,7 +167,7 @@ gkdl/
 │       ├── config.rs        # YAML 配置
 │       ├── hooks.rs         # 下载后命令
 │       ├── logging.rs       # 日志轮转 / 归档
-│       ├── tray.rs          # 系统托盘
+│       ├── tray.rs          # 系统托盘（Windows tray-icon / Linux ksni）
 │       ├── hash.rs          # SHA-256
 │       └── cli.rs           # 命令行参数
 ├── tests/                   # 集成测试（本地 Range HTTP 服务器）
@@ -163,8 +178,9 @@ gkdl/
 
 ## 运行环境
 
-- Windows（托盘依赖 winit/tray-icon）
-- libcurl 运行时动态加载：Windows 发行 zip 附带官方 curl.se mingw 构建的 `libcurl-x64.dll`（与 gkdl.exe 同目录即可，LibreSSL TLS 走系统证书库，无需 CA 配置）；Linux 使用系统 `libcurl.so.4`
+- Windows：托盘依赖 winit/tray-icon/muda；发行 zip 附带官方 curl.se mingw 构建的 `libcurl-x64.dll`（与 gkdl.exe 同目录即可，LibreSSL TLS 走系统证书库，无需 CA 配置）
+- Linux：需系统 `libcurl.so.4`（Arch 的 `curl` 包）、支持 StatusNotifierItem 的桌面环境（KDE 状态栏即可）与 `xdg-open`；托盘用 ksni 实现，不依赖 GTK
+- 无图形会话（`WAYLAND_DISPLAY` 与 `DISPLAY` 均未设置或为空）时自动跳过托盘；`--no-tray` 可显式关闭托盘
 - 中文域名（IDN）由 `idna` 转码
 - SQLite 状态库（rusqlite bundled）
 - 构建不再编译 curl / nghttp2 的 C 源码；C 编译器仍为 rusqlite（bundled SQLite）与 xz2 所需，无需 cmake / OpenSSL

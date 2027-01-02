@@ -125,12 +125,39 @@ pub struct Config {
     pub state: StateConfig,
 }
 
-/// 默认配置路径：%APPDATA%\gkdl\config.yaml
-pub fn default_config_path() -> PathBuf {
-    if let Some(appdata) = std::env::var_os("APPDATA") {
-        PathBuf::from(appdata).join("gkdl").join("config.yaml")
+/// 非 Windows 的配置路径计算：$XDG_CONFIG_HOME/gkdl/config.yaml，
+/// 否则 $HOME/.config/gkdl/config.yaml，两者都缺失时退回相对路径 gkdl/config.yaml。
+#[cfg(any(not(windows), test))]
+fn config_path_from(xdg: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>) -> PathBuf {
+    if let Some(xdg) = xdg.filter(|v| !v.is_empty()) {
+        PathBuf::from(xdg).join("gkdl").join("config.yaml")
+    } else if let Some(home) = home.filter(|v| !v.is_empty()) {
+        PathBuf::from(home)
+            .join(".config")
+            .join("gkdl")
+            .join("config.yaml")
     } else {
         PathBuf::from("gkdl").join("config.yaml")
+    }
+}
+
+/// 默认配置路径：Windows 为 %APPDATA%\gkdl\config.yaml；
+/// 非 Windows 遵循 XDG，见 [`config_path_from`]。
+pub fn default_config_path() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            PathBuf::from(appdata).join("gkdl").join("config.yaml")
+        } else {
+            PathBuf::from("gkdl").join("config.yaml")
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        config_path_from(
+            std::env::var_os("XDG_CONFIG_HOME").as_deref(),
+            std::env::var_os("HOME").as_deref(),
+        )
     }
 }
 
@@ -204,6 +231,26 @@ hook:
         assert_eq!(cfg.log.level, "debug");
         assert_eq!(cfg.hook.commands_file, "C:/x/hooks.txt");
         assert!(cfg.hook.hide_window);
+    }
+
+    #[test]
+    fn config_path_prefers_xdg_config_home() {
+        let path = config_path_from(Some("/xdg".as_ref()), Some("/home/u".as_ref()));
+        assert_eq!(path, PathBuf::from("/xdg/gkdl/config.yaml"));
+    }
+
+    #[test]
+    fn config_path_falls_back_to_home() {
+        let path = config_path_from(None, Some("/home/u".as_ref()));
+        assert_eq!(path, PathBuf::from("/home/u/.config/gkdl/config.yaml"));
+    }
+
+    #[test]
+    fn config_path_falls_back_to_relative() {
+        let path = config_path_from(None, None);
+        assert_eq!(path, PathBuf::from("gkdl/config.yaml"));
+        let empty = config_path_from(Some("".as_ref()), Some("".as_ref()));
+        assert_eq!(empty, PathBuf::from("gkdl/config.yaml"));
     }
 
     #[test]

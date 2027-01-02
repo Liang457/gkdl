@@ -43,6 +43,47 @@ jobs:
       - name: 运行测试
         run: cargo test --locked
 
+  linux:
+    name: Linux 检查与测试
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v7
+
+      - name: 安装 Rust 工具链
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 缓存 Cargo 依赖
+        uses: Swatinem/rust-cache@v2
+
+      # 传输层运行时动态加载系统 libcurl.so.4
+      - name: 安装运行时 libcurl
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libcurl4-openssl-dev
+
+      - name: 格式检查
+        run: cargo fmt --check
+
+      - name: Clippy 静态检查
+        run: cargo clippy --all-targets --locked -- -D warnings
+
+      - name: 运行测试
+        run: cargo test --locked
+
+      - name: 编译 Release
+        run: cargo build --release --locked
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v7
+        with:
+          name: gkdl-linux-x86_64
+          path: target/release/gkdl
+          if-no-files-found: error
+          retention-days: 30
+
   build:
     name: 编译 Release 二进制
     needs: ci
@@ -71,17 +112,23 @@ jobs:
   # 推送 v* 标签时把编译产物发布到 GitHub Releases（产物名带版本号，如 gkdl-v0.2.10-windows-x86_64.zip）
   release:
     name: 发布 Release
-    needs: build
+    needs: [build, linux]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - name: 下载构建产物
+      - name: 下载 Windows 构建产物
         uses: actions/download-artifact@v7
         with:
           name: gkdl-windows-x86_64
           path: artifact
+
+      - name: 下载 Linux 构建产物
+        uses: actions/download-artifact@v7
+        with:
+          name: gkdl-linux-x86_64
+          path: artifact-linux
 
       # 分发包 = gkdl.exe + libcurl-x64.dll（官方 curl.se mingw 构建，固定版本 URL）
       - name: 下载 libcurl-x64.dll
@@ -93,15 +140,19 @@ jobs:
         run: |
           cd artifact
           zip "../gkdl-v${GITHUB_REF_NAME#v}-windows-x86_64.zip" gkdl.exe libcurl-x64.dll
+          cd ../artifact-linux
+          chmod +x gkdl
+          zip "../gkdl-v${GITHUB_REF_NAME#v}-linux-x86_64.zip" gkdl
 
       - name: 创建 Release 并上传产物
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          zip="gkdl-v${GITHUB_REF_NAME#v}-windows-x86_64.zip"
+          win_zip="gkdl-v${GITHUB_REF_NAME#v}-windows-x86_64.zip"
+          linux_zip="gkdl-v${GITHUB_REF_NAME#v}-linux-x86_64.zip"
           # 本作业不检出仓库，gh 必须用 -R 显式指定仓库（默认靠 git remote 探测会报 not a git repository）
           if gh release view "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "$zip" --clobber
+            gh release upload "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "$win_zip" "$linux_zip" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "$zip" --title "$GITHUB_REF_NAME" --generate-notes
+            gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" "$win_zip" "$linux_zip" --title "$GITHUB_REF_NAME" --generate-notes
           fi

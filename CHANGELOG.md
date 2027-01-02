@@ -1,5 +1,15 @@
 # 更新日志
 
+## 0.3.4
+
+- Linux 托盘改用 ksni（StatusNotifierItem），不依赖 GTK；Windows 托盘保持 tray-icon/muda/winit
+- 非 Windows 默认配置路径遵循 XDG：`$XDG_CONFIG_HOME/gkdl/config.yaml`，回退 `~/.config/gkdl/config.yaml`
+- 非 Windows 用 `xdg-open` 打开设置/日志文件夹
+- Linux 无图形会话（`WAYLAND_DISPLAY` 与 `DISPLAY` 均未设置）时自动跳过托盘，`--no-tray` 可显式关闭
+- 下载后命令 `.ps1` 的 powershell 包装仅在 Windows 生效，非 Windows 直接执行脚本
+- 集成测试平台化：Unix 用带 shebang 的 `.sh` 脚本验证下载后命令
+- CI 新增 Linux 检查与发行产物 `gkdl-v<版本>-linux-x86_64.zip`
+
 ## 0.3.3
 
 - 依赖升级，代码无改动：

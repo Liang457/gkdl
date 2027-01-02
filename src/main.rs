@@ -219,7 +219,7 @@ async fn run_download(args: gkdl::app::cli::DownloadArgs) -> i32 {
 }
 
 async fn run_daemon(args: DaemonArgs) -> i32 {
-    // 加载配置：默认路径 %APPDATA%\gkdl\config.yaml，--config 覆盖
+    // 加载配置：Windows 默认 %APPDATA%\gkdl\config.yaml，非 Windows 默认 $XDG_CONFIG_HOME/gkdl/config.yaml（回退 ~/.config/gkdl/config.yaml），--config 覆盖
     let config_path = args
         .config
         .clone()

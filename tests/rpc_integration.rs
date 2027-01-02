@@ -36,19 +36,40 @@ async fn post_download_hook_runs_after_success() {
         .join(format!("hook_marker_{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&marker);
 
-    // 写一个 .bat 脚本：把环境变量写入 marker 文件
-    let script = std::env::temp_dir()
-        .join("gkdl_it")
-        .join(format!("hook_script_{}.bat", std::process::id()));
+    // 写一个脚本把环境变量写入 marker 文件：Windows 用 .bat，Unix 用带 shebang 的 .sh
     let marker_str = marker.display().to_string();
-    std::fs::write(
-        &script,
-        format!(
-            "@echo off\r\necho %GKDL_URL% > \"{}\"\r\necho %GKDL_GID% >> \"{}\"\r\necho %GKDL_SIZE% >> \"{}\"\r\n",
-            marker_str, marker_str, marker_str
-        ),
-    )
-    .unwrap();
+    #[cfg(windows)]
+    let script = {
+        let script = std::env::temp_dir()
+            .join("gkdl_it")
+            .join(format!("hook_script_{}.bat", std::process::id()));
+        std::fs::write(
+            &script,
+            format!(
+                "@echo off\r\necho %GKDL_URL% > \"{}\"\r\necho %GKDL_GID% >> \"{}\"\r\necho %GKDL_SIZE% >> \"{}\"\r\n",
+                marker_str, marker_str, marker_str
+            ),
+        )
+        .unwrap();
+        script
+    };
+    #[cfg(not(windows))]
+    let script = {
+        use std::os::unix::fs::PermissionsExt;
+        let script = std::env::temp_dir()
+            .join("gkdl_it")
+            .join(format!("hook_script_{}.sh", std::process::id()));
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$GKDL_URL\" \"$GKDL_GID\" \"$GKDL_SIZE\" > \"{}\"\n",
+                marker_str
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        script
+    };
 
     let hook = HookConfig {
         script: Some(script.clone()),
